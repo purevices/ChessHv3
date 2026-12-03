@@ -893,10 +893,6 @@ let evalObj = null;
 let chessComFenHistory = [];
 let statObj = null;
 
-// lichess
-
-let lichessFenHistory = [];
-
 // world chess com
 let currentFen = "";
 

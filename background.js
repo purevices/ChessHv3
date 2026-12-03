@@ -16,33 +16,6 @@ function getStartFEN(fen) {
 
 const game = Chess();
 
-function pgnToFenArray(pgn) {
-  const fenTag = pgn.match(/\[FEN\s+"([^"]+)"\]/);
-  const initialFen = fenTag ? fenTag[1] : undefined;
-
-  game.reset();
-  if (initialFen) game.load(initialFen);
-
-  const success = game.load_pgn(pgn);
-  if (!success) {
-    throw new Error("PGN invalide");
-  }
-
-  const moves = game.history({ verbose: true });
-
-  game.reset();
-  if (initialFen) game.load(initialFen);
-
-  const fenArray = [game.fen()];
-
-  for (let move of moves) {
-    game.move(move);
-    fenArray.push(game.fen());
-  }
-
-  return fenArray;
-}
-
 function makeAccount(
   custom_email = null,
   custom_username = null,
@@ -1140,29 +1113,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const urlTab = new URL(tab.url);
       const host = urlTab.hostname;
 
-      const allowedDomains = ["lichess.org", "worldchess.com"];
-      if (!allowedDomains.includes(host)) {
+      if (host !== "worldchess.com") {
         sendResponse({ success: false, error: "Domain not allowed" });
         return;
       }
 
-      let TARGET = "";
-      let BREAK_SEARCH = "";
-
-      if (host === "lichess.org") {
-        TARGET = "this.onMove=(e,t,s)=>{s||this.enpassant(e,t)";
-        BREAK_SEARCH = "s||";
-      }
-
-      if (host === "worldchess.com") {
-        TARGET = `i.on("history",e=>{this.clearAll()`;
-        BREAK_SEARCH = `this.clearAll()`;
-      }
-      // if (host === "worldchess.com") {
-      //   TARGET = `e.on("history",(i,s)=>{if(i.length===s.length)`;
-      //   BREAK_SEARCH = `if(i.length===s.length)`;
-      // }
-
+      const target = `i.on("history",e=>{this.clearAll()`;
+      const breakpointOffset = target.indexOf("this.clearAll()");
       let breakpointId = null;
 
       async function trySetBreakpoint(url) {
@@ -1170,23 +1127,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const res = await fetch(url);
           const code = await res.text();
 
-          let index = -1;
-
-          if (host === "lichess.org") {
-            const targetIndex = code.indexOf(TARGET);
-            if (targetIndex === -1) return false;
-            index = targetIndex + TARGET.indexOf(BREAK_SEARCH);
-          }
-
-          if (host === "worldchess.com") {
-            const targetIndex = code.indexOf(TARGET);
-            if (targetIndex === -1) return false;
-            index = targetIndex + TARGET.indexOf(BREAK_SEARCH);
-          }
-
-          if (index === -1) return false;
-
-          const before = code.slice(0, index);
+          const targetIndex = code.indexOf(target);
+          if (targetIndex === -1) return false;
+          const before = code.slice(0, targetIndex + breakpointOffset);
           const lines = before.split("\n");
           const lineNumber = lines.length - 1;
           const columnNumber = lines[lines.length - 1].length;
@@ -1283,78 +1226,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             }
 
             try {
-              if (host === "lichess.org") {
-                const evalRes = await chrome.debugger.sendCommand(
-                  source,
-                  "Debugger.evaluateOnCallFrame",
-                  {
-                    callFrameId: params.callFrames[0].callFrameId,
-                    expression: "this.data.steps",
-                    returnByValue: true,
-                  },
-                );
-
-                const evalRes2 = await chrome.debugger.sendCommand(
-                  source,
-                  "Debugger.evaluateOnCallFrame",
-                  {
-                    callFrameId: params.callFrames[0].callFrameId,
-                    expression: "({ e, t })",
-                    returnByValue: true,
-                  },
-                );
-
-                const { e, t } = evalRes2.result.value;
-                const lastMove = e + t;
-                const movesHistory = evalRes.result?.value || [];
-                let fenhistory = [];
-
-                let uciHistory = `position fen ${movesHistory[0]?.fen ?? ""} moves`;
-
-                if (movesHistory.length > 0) {
-                  game.load(movesHistory[0].fen);
-
-                  for (let i = 1; i < movesHistory.length; i++) {
-                    const move = movesHistory[i].san || movesHistory[i].uci;
-                    if (!move) continue;
-                    const result = game.move(move, { sloppy: true });
-                    if (!result)
-                      console.log(
-                        "Impossible de jouer le coup:",
-                        move,
-                        "index",
-                        i,
-                      );
-                  }
-
-                  game.move(lastMove, { sloppy: true });
-                  game.header(
-                    "Variant",
-                    "Chess960",
-                    "SetUp",
-                    "1",
-                    "FEN",
-                    movesHistory[0].fen,
-                  );
-
-                  fenhistory = pgnToFenArray(game.pgn());
-                  uciHistory = pgnToUciString(game.pgn());
-
-                  chrome.tabs.query({}, (tabs) => {
-                    for (const tab of tabs) {
-                      if (tab.url && tab.url.includes("lichess")) {
-                        chrome.tabs.sendMessage(tab.id, {
-                          type: "history",
-                          data: fenhistory,
-                          uci: uciHistory,
-                          last: lastMove,
-                        });
-                      }
-                    }
-                  });
-                }
-              }
-
               if (host === "worldchess.com") {
                 const evalRes = await chrome.debugger.sendCommand(
                   source,
@@ -1458,11 +1329,10 @@ chrome.runtime.onMessage.addListener(async (message, sender, sendResponse) => {
 
   const tabs = await chrome.tabs.query({});
 
-  const allowedDomains = ["lichess.org", "worldchess.com"];
   const targetTabs = tabs.filter((tab) => {
     if (!tab.url) return false;
     const url = new URL(tab.url);
-    return allowedDomains.includes(url.hostname);
+    return url.hostname === "worldchess.com";
   });
 
   for (const tab of targetTabs) {
