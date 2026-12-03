@@ -45,7 +45,6 @@
       "matches": [
         "<all_urls>"
       ],
-      "exclude_matches": ["*://*.lichess.org/*"],
       "js": [
         "puzzle.js"
       ],
@@ -56,7 +55,6 @@
       "matches": [
         "<all_urls>"
       ],
-      "exclude_matches": ["*://*.lichess.org/*"],
       "js": [
         "alert.js",
         "lib/chess_min.js",

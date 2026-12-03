@@ -2,6 +2,7 @@ let squareTo = "";
 
 let isMobile = false;
 
+const audioLichess = new Audio();
 let userName = null;
 let lastClassification = null;
 let isGameOverFlag = true;
@@ -943,6 +944,750 @@ chrome.storage.local.get(["chessConfig"], (result) => {
                   highlightMovesOnBoard(moves, getSide()[0]);
                 });
               }
+            }
+          }
+        });
+      }
+
+      if (window.location.host === "lichess.org") {
+        chrome.runtime.sendMessage({ type: "ATTACH_DEBUGGER" }, (res) => {
+          if (res?.success) {
+            let ok = true;
+          }
+        });
+
+        function getElo(side) {
+          const ratings = document.querySelectorAll("rating");
+          if (ratings.length < 2) return null;
+
+          const topElo = parseInt(ratings[0].innerText, 10);
+          const bottomElo = parseInt(ratings[1].innerText, 10);
+
+          if (side.toLowerCase() === "white") {
+            return { white: bottomElo, black: topElo };
+          } else if (side.toLowerCase() === "black") {
+            return { white: topElo, black: bottomElo };
+          } else {
+            return null;
+          }
+        }
+
+        function getSide() {
+          const board = document.querySelector(".cg-wrap");
+          if (!board) return "white"; // si le plateau n'est pas trouvé
+
+          if (board.classList.contains("orientation-black")) {
+            return "black";
+          } else if (board.classList.contains("orientation-white")) {
+            return "white";
+          } else {
+            return "white";
+          }
+        }
+
+        function requestFen() {
+          window.postMessage({ type: "FEN" }, "*");
+        }
+
+        async function movePiece(from, to, delay) {
+          const fromSquare = from;
+          const toSquare = to;
+          const moveDelay = delay;
+
+          const board = document.querySelector("cg-board");
+          const rect = board.getBoundingClientRect();
+
+          const boardInfo = {
+            left: rect.left,
+            top: rect.top,
+            width: rect.width,
+            height: rect.height,
+          };
+
+          chrome.runtime.sendMessage({ type: "BOARD_INFO", boardInfo });
+
+          const coordFrom = squareToPixels(fromSquare, boardInfo, getSide());
+          const coordTo = squareToPixels(toSquare, boardInfo, getSide());
+
+          await sleep(moveDelay);
+
+          chrome.runtime.sendMessage({
+            type: "DRAG_MOVE",
+            fromX: coordFrom.x,
+            fromY: coordFrom.y,
+            toX: coordTo.x,
+            toY: coordTo.y,
+          });
+        }
+
+        window.onkeyup = async (e) => {
+          if (e.key === config.key) {
+            await movePiece(keyMove[0].from, keyMove[0].to, 0);
+          }
+          if (e.key === config.key2) {
+            const balancedMove = extractNormalMove(keyMove, getSide());
+            await movePiece(balancedMove.from, balancedMove.to, 0);
+          }
+        };
+
+        document.addEventListener("touchstart", (e) => {
+          startY = e.touches[0].clientY;
+        });
+
+        document.addEventListener("touchend", async (e) => {
+          const endY = e.changedTouches[0].clientY;
+          const distance = startY - endY;
+          if (distance > 50 && config.special) {
+            await movePiece(keyMove[0].from, keyMove[0].to, 0);
+          } else if (distance < -50 && config.special) {
+            const balancedMove = extractNormalMove(keyMove, getSide());
+            await movePiece(balancedMove.from, balancedMove.to, 0);
+          }
+        });
+
+        /////////////////////////////////////////////   calculation /////////////////////////////////////////////
+        function inject() {
+          window.addEventListener("message", (event) => {
+            if (config.coach < 998 && !document.querySelector("#acc-widget")) {
+              statObj = createSimpleAccuracyDisplay(
+                100,
+                1500,
+                100,
+                1500,
+                getSide(),
+              );
+            }
+
+            if (
+              (config.coach === 999 && document.querySelector("#acc-widget")) ||
+              (config.onlyShowEval && document.querySelector("#acc-widget")) ||
+              (!config.accuracy && document.querySelector("#acc-widget"))
+            ) {
+              statObj = null;
+              document.querySelector("#acc-widget").remove();
+            }
+
+            if (lichessFenHistory.length > 0) {
+              let fenTemp = lichessFenHistory.at(-1);
+
+              if (fenTemp !== fen_) {
+                fen_ = fenTemp;
+
+                chrome.runtime.sendMessage({
+                  type: "FEN_UPDATE",
+                  colors: config.colors,
+                });
+
+                clearHighlightSquares();
+                clearHighlighthints();
+                clearPreviewPV();
+                if (st19) {
+                  st19.getEval(fen_).then((e) => {
+                    if (config.onlyShowEval) {
+                      chrome.runtime.sendMessage({
+                        type: "eval",
+                        eval: e,
+                        side: getSide(),
+                      });
+                    }
+                    if (evalObj) {
+                      evalObj.update(e, getSide());
+                    }
+                  });
+                }
+                if (
+                  (getSide()[0] === "w" && fen_.split(" ")[1] === "w") ||
+                  (getSide()[0] === "b" && fen_.split(" ")[1] === "b")
+                ) {
+                  if (config.engine === "auto") {
+                    const time_ = document
+                      .querySelectorAll("div.time")[1]
+                      .innerText.replace(/\s+/g, "")
+                      .slice(0, 5);
+
+                    engine.getBestMove(fen_, time_).then(async (move) => {
+                      if (move?.from && move?.to) {
+                        await movePiece(move.from, move.to, 0);
+                      }
+                    });
+                  } else {
+                    if (
+                      fen_.includes("/pppppppp/8/8/8/8/PPPPPPPP/") ||
+                      pageFlag !== window.location.href
+                    ) {
+                      skip = false;
+
+                      if (pageFlag !== window.location.href) {
+                        pageFlag = window.location.href;
+                      }
+                    }
+
+                    if (config.opening > 0 && !skip) {
+                      getBookMoves(fen_, getSide()[0]).then((booksMove) => {
+                        const resultBook = booksMove.slice(0, config.opening);
+
+                        if (resultBook.length) {
+                          keyMove = booksMove;
+                          highlightMovesOnBoard(booksMove, getSide()[0]);
+                          if (config.autoMove) {
+                            if (config.autoMoveBalanced) {
+                              const moveBalanced = extractNormalMove(
+                                moves,
+                                getSide(),
+                              );
+                              (async () => {
+                                await movePiece(
+                                  moveBalanced.from,
+                                  moveBalanced.to,
+                                  randomIntBetween(config.delay0, config.delay),
+                                );
+                              })();
+                            } else {
+                              (async () => {
+                                await movePiece(
+                                  booksMove[0].from,
+                                  booksMove[0].to,
+                                  randomIntBetween(config.delay0, config.delay),
+                                );
+                              })();
+                            }
+                          }
+                          if (config.onlyShowEval) {
+                            chrome.runtime.sendMessage({
+                              type: "STREAM",
+                              moves: booksMove,
+                              side: getSide(),
+                            });
+                          }
+                        } else {
+                          skip = true;
+                          if (
+                            (config.engine !== "None" && skip) ||
+                            (config.opening === 0 && config.engine !== "None")
+                          ) {
+                            engine
+                              .getMovesByFen(fen_, getSide())
+                              .then(async (moves) => {
+                                if (config.onlyShowEval) {
+                                  chrome.runtime.sendMessage({
+                                    type: "STREAM",
+                                    moves: moves,
+                                    side: getSide(),
+                                  });
+                                }
+
+                                highlightMovesOnBoard(moves, getSide()[0]);
+                                keyMove = moves;
+
+                                if (moves.length > 0 && config.autoMove) {
+                                  if (config.autoMoveBalanced) {
+                                    const balancedMove = extractNormalMove(
+                                      moves,
+                                      getSide(),
+                                    );
+                                    await movePiece(
+                                      balancedMove.from,
+                                      balancedMove.to,
+                                      randomIntBetween(
+                                        config.delay0,
+                                        config.delay,
+                                      ),
+                                    );
+                                  } else {
+                                    const move_temp = weightedRandom(
+                                      moves,
+                                      config.percentage.slice(0, config.lines),
+                                    );
+
+                                    await movePiece(
+                                      move_temp.from,
+                                      move_temp.to,
+                                      randomIntBetween(
+                                        config.delay0,
+                                        config.delay,
+                                      ),
+                                    );
+                                  }
+                                }
+                              });
+                          }
+                        }
+                      });
+                    }
+
+                    if (
+                      (config.engine !== "None" && skip) ||
+                      (config.opening === 0 && config.engine !== "None")
+                    ) {
+                      engine
+                        .getMovesByFen(fen_, getSide())
+                        .then(async (moves) => {
+                          if (config.onlyShowEval) {
+                            chrome.runtime.sendMessage({
+                              type: "STREAM",
+                              moves: moves,
+                              side: getSide(),
+                            });
+                          }
+
+                          highlightMovesOnBoard(moves, getSide()[0]);
+                          keyMove = moves;
+
+                          if (moves.length > 0 && config.autoMove) {
+                            if (config.autoMoveBalanced) {
+                              const balancedMove = extractNormalMove(
+                                moves,
+                                getSide(),
+                              );
+                              await movePiece(
+                                balancedMove.from,
+                                balancedMove.to,
+                                randomIntBetween(config.delay0, config.delay),
+                              );
+                            } else {
+                              const move_temp = weightedRandom(
+                                moves,
+                                config.percentage.slice(0, config.lines),
+                              );
+
+                              await movePiece(
+                                move_temp.from,
+                                move_temp.to,
+                                randomIntBetween(config.delay0, config.delay),
+                              );
+                            }
+                          }
+                        });
+                    }
+                  }
+                }
+              }
+            }
+          });
+        }
+
+        inject();
+
+        setInterval(() => {
+          BOARD_WIDTH = getBoardWidth();
+
+          if (document.querySelector("#user_tag")) {
+            userName = document.querySelector("#user_tag").innerText;
+          }
+
+          if (!config.showEval) {
+            document.querySelector("#customEval")?.remove();
+            // customEval = null;
+            evalObj = null;
+          }
+
+          if (config.onlyShowEval) {
+            document.querySelector("#customEval")?.remove();
+            evalObj = null;
+          }
+
+          if (
+            !document.querySelector("#customEval") &&
+            config.showEval &&
+            !config.onlyShowEval
+          ) {
+            const boardContainer = document.querySelector("cg-container");
+            if (boardContainer) {
+              evalObj = CreateEvalBar("0.0", getSide());
+              // customEval = document.querySelector("#customEval");
+            }
+          }
+
+          if (config.autoStart) {
+            const startNewGameBtn =
+              document.querySelector(".fbt.new-opponent") || null;
+            if (startNewGameBtn) {
+              startNewGameBtn.click();
+              startNewGameBtn.remove();
+            }
+          }
+
+          if (config.floatingBtn) {
+            if (!document.getElementById("rederic-float-wrap")) {
+              const wrap = document.createElement("div");
+              wrap.id = "rederic-float-wrap";
+
+              Object.assign(wrap.style, {
+                position: "fixed",
+                right: "18px",
+                bottom: "18px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "10px",
+                zIndex: "999999",
+              });
+
+              const makeBtn = (label, variant) => {
+                const btn = document.createElement("button");
+                btn.textContent = label;
+
+                const isBest = variant === "best";
+                Object.assign(btn.style, {
+                  fontFamily: "var(--font-mono)",
+                  fontSize: "11px",
+                  fontWeight: "700",
+                  letterSpacing: "1.5px",
+                  textTransform: "uppercase",
+                  padding: "10px 20px",
+                  borderRadius: "8px",
+                  cursor: "pointer",
+                  transition: "all 0.2s ease",
+                  backdropFilter: "blur(4px)",
+                  background: isBest
+                    ? "rgba(74,124,31,0.15)"
+                    : "rgba(0,0,0,0.05)",
+                  border: isBest
+                    ? "1px solid #4a7c1f"
+                    : "1px solid rgba(74,124,31,0.3)",
+                  color: isBest ? "#4a7c1f" : "#7a7060",
+                });
+
+                btn.onmouseenter = () =>
+                  Object.assign(btn.style, {
+                    transform: "translateY(-2px)",
+                    boxShadow: "0 6px 18px rgba(0,0,0,0.15)",
+                  });
+                btn.onmouseleave = () =>
+                  Object.assign(btn.style, {
+                    transform: "translateY(0)",
+                    boxShadow: "none",
+                  });
+
+                return btn;
+              };
+
+              const playBest = makeBtn("Play Best", "best");
+              const playBalanced = makeBtn("Play Balanced", "balanced");
+
+              playBest.onclick = () => {
+                console.log("playBest clicked");
+                movePiece(keyMove[0].from, keyMove[0].to, 0);
+              };
+
+              playBalanced.onclick = () => {
+                const balancedMove = extractNormalMove(keyMove, getSide());
+                movePiece(balancedMove.from, balancedMove.to, 0);
+              };
+
+              wrap.append(playBest, playBalanced);
+              document.body.appendChild(wrap);
+            }
+          } else {
+            document.getElementById("rederic-float-wrap")?.remove();
+          }
+
+          requestFen();
+        }, interval);
+
+        chrome.storage.onChanged.addListener((changes, area) => {
+          if (area === "local" && changes.chessConfig) {
+            const oldConfig = changes.chessConfig.oldValue;
+            const newConfig = changes.chessConfig.newValue;
+
+            if (!oldConfig || oldConfig.coach !== newConfig.coach) {
+              onCoachChanged(newConfig.coach);
+            }
+
+            if (!oldConfig || oldConfig.engine !== newConfig.engine) {
+              // onCoachChanged(newConfig.coach);
+              location.reload(true);
+            }
+            if (!oldConfig || oldConfig.bookfile !== newConfig.bookfile) {
+              location.reload(true);
+            }
+            if (!oldConfig || oldConfig.showEval !== newConfig.showEval) {
+              location.reload(true);
+            }
+
+            config = newConfig;
+
+            clearHighlightSquares();
+            clearHighlighthints();
+            clearPreviewPV();
+
+            // if (config.showEval) {
+            //   st19.getEval(fen_).then((e) => {
+            //     if (evalObj) {
+            //       evalObj.update(e, getSide());
+            //     }
+            //   });
+            // }
+
+            if (
+              (getSide()[0] === "w" && fen_.split(" ")[1] === "w") ||
+              (getSide()[0] === "b" && fen_.split(" ")[1] === "b")
+            ) {
+              if (
+                fen_.includes("/pppppppp/8/8/8/8/PPPPPPPP/") ||
+                pageFlag !== window.location.href
+              ) {
+                skip = false;
+
+                if (pageFlag !== window.location.href) {
+                  pageFlag = window.location.href;
+                }
+              }
+
+              if (config.opening > 0 && !skip) {
+                getBookMoves(fen_, getSide()[0]).then((booksMove) => {
+                  const resultBook = booksMove.slice(0, config.opening);
+
+                  if (resultBook.length) {
+                    keyMove = booksMove;
+                    highlightMovesOnBoard(booksMove, getSide()[0]);
+                    if (config.autoMove) {
+                      if (config.autoMoveBalanced) {
+                        const moveBalanced = extractNormalMove(
+                          moves,
+                          getSide(),
+                        );
+                        (async () => {
+                          await movePiece(
+                            moveBalanced.from,
+                            moveBalanced.to,
+                            randomIntBetween(config.delay0, config.delay),
+                          );
+                        })();
+                      } else {
+                        (async () => {
+                          await movePiece(
+                            booksMove[0].from,
+                            booksMove[0].to,
+                            randomIntBetween(config.delay0, config.delay),
+                          );
+                        })();
+                      }
+                    }
+                    if (config.onlyShowEval) {
+                      chrome.runtime.sendMessage({
+                        type: "STREAM",
+                        moves: booksMove,
+                        side: getSide(),
+                      });
+                    }
+                  } else {
+                    skip = true;
+                    if (
+                      (config.engine !== "None" && skip) ||
+                      (config.opening === 0 && config.engine !== "None")
+                    ) {
+                      engine
+                        .getMovesByFen(fen_, getSide())
+                        .then(async (moves) => {
+                          highlightMovesOnBoard(moves, getSide()[0]);
+                          keyMove = moves;
+
+                          if (moves.length > 0 && config.autoMove) {
+                            if (config.autoMoveBalanced) {
+                              const balancedMove = extractNormalMove(
+                                moves,
+                                getSide(),
+                              );
+                              await movePiece(
+                                balancedMove.from,
+                                balancedMove.to,
+                                randomIntBetween(config.delay0, config.delay),
+                              );
+                            } else {
+                              const move_temp = weightedRandom(
+                                moves,
+                                config.percentage.slice(0, config.lines),
+                              );
+
+                              await movePiece(
+                                move_temp.from,
+                                move_temp.to,
+                                randomIntBetween(config.delay0, config.delay),
+                              );
+                            }
+                          }
+                        });
+                    }
+                  }
+                });
+              }
+              if (
+                (config.engine !== "None" && skip) ||
+                (config.opening === 0 && config.engine !== "None")
+              ) {
+                engine.getMovesByFen(fen_, getSide()).then(async (moves) => {
+                  highlightMovesOnBoard(moves, getSide()[0]);
+                  keyMove = moves;
+
+                  if (moves.length > 0 && config.autoMove) {
+                    if (config.autoMoveBalanced) {
+                      const balancedMove = extractNormalMove(moves, getSide());
+                      await movePiece(
+                        balancedMove.from,
+                        balancedMove.to,
+                        randomIntBetween(config.delay0, config.delay),
+                      );
+                    } else {
+                      const move_temp = weightedRandom(
+                        moves,
+                        config.percentage.slice(0, config.lines),
+                      );
+
+                      await movePiece(
+                        move_temp.from,
+                        move_temp.to,
+                        randomIntBetween(config.delay0, config.delay),
+                      );
+                    }
+                  }
+                });
+              }
+            }
+          }
+        });
+
+        chrome.runtime.onMessage.addListener(async (message, sender) => {
+          if (message.type === "history") {
+            lichessFenHistory = message.data;
+            let uciH_ = message.uci;
+            let last = message.last;
+
+            clearHint();
+
+            const whiteElo_ = getElo(getSide())?.white || 3200;
+            const blackElo_ = getElo(getSide())?.black || 3200;
+
+            if (coach) {
+              coach
+                .getChat(uciH_, getSide(), whiteElo_, blackElo_)
+                .then((result) => {
+                  const urlAudio_ = result.urlAudio;
+
+                  if (config.onlyShowEval && config.accuracy) {
+                    chrome.runtime.sendMessage({
+                      type: "ACC",
+                      whiteAcc: result.whiteAccuracy,
+                      blackAcc: result.blackAccuracy,
+
+                      whiteElo: result.whiteElo,
+                      blackElo: result.blackElo,
+                    });
+                  }
+
+                  clearHighlighthints();
+                  clearPreviewPV();
+                  const classification_ = result.classificationName;
+                  const svg = classificationSVG[classification_];
+
+                  if (
+                    result.res_data.show &&
+                    config.hints.includes(result.classificationName)
+                  ) {
+                    if (config.preview !== "None") {
+                      if (config.preview === "All") {
+                        if (result.res_data.info.tags.length > 0) {
+                          previewPV(
+                            getSide()[0],
+                            result.res_data.fen,
+                            result.res_data.info.pv,
+                          );
+
+                          if (config.onlyShowEval) {
+                            chrome.runtime.sendMessage({
+                              type: "PV",
+                              side: getSide()[0],
+                              fen: result.res_data.fen,
+                              pv: result.res_data.info.pv,
+                            });
+                          }
+                        }
+                      } else {
+                        const flag = result.res_data.info.tags.includes(
+                          config.preview,
+                        );
+                        if (flag) {
+                          previewPV(
+                            getSide()[0],
+                            result.res_data.fen,
+                            result.res_data.info.pv,
+                          );
+                          if (config.onlyShowEval) {
+                            chrome.runtime.sendMessage({
+                              type: "PV",
+                              side: getSide()[0],
+                              fen: result.res_data.fen,
+                              pv: result.res_data.info.pv,
+                            });
+                          }
+                        }
+                      }
+                    }
+
+                    if (!config.onlyShowEval) {
+                      HintGlobal(
+                        result.res_data.from,
+                        result.res_data.to,
+                        getSide()[0],
+                        result.res_data.info.tags,
+                        result.res_data.info.mateIn,
+                      );
+
+                      placeSVGOnBoard(getSide(), result.moveLan.slice(2), svg);
+                    } else {
+                      chrome.runtime.sendMessage({
+                        type: "SVG",
+                        side: getSide(),
+                        square: result.moveLan.slice(2),
+                        moveClassification: result.classificationName,
+                      });
+
+                      chrome.runtime.sendMessage({
+                        type: "HINT",
+                        from: result.res_data.from,
+                        to: result.res_data.to,
+                        side: getSide()[0],
+                        tags: result.res_data.info.tags,
+                        mateIn: result.res_data.info.mateIn,
+                      });
+                    }
+                  }
+
+                  if (config.speach) {
+                    playAudio(result.urlAudio);
+                  }
+
+                  if (statObj) {
+                    statObj.update({
+                      side: getSide(),
+                      whiteAcc: result.whiteAccuracy,
+                      blackAcc: result.blackAccuracy,
+
+                      whiteElo: result.whiteElo,
+                      blackElo: result.blackElo,
+
+                      statW: stat_0_white,
+                      statB: stat_0_black,
+                      displayMode: 2,
+                    });
+                  }
+
+                  if (config.moveClassification) {
+                    const classification_ = result.classificationName;
+
+                    const svg = classificationSVG[classification_];
+
+                    if (config.onlyShowEval) {
+                      chrome.runtime.sendMessage({
+                        type: "SVG",
+                        side: getSide(),
+                        square: result.moveLan.slice(2),
+                        moveClassification: result.classificationName,
+                      });
+                    } else {
+                      placeSVGOnBoard(getSide(), result.moveLan.slice(2), svg);
+                    }
+                  }
+                });
             }
           }
         });
